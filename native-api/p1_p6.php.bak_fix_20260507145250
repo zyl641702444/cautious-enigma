@@ -1,0 +1,158 @@
+<?php
+error_reporting(E_ALL);
+ini_set('display_errors', 1);
+header('Content-Type: application/json; charset=utf-8');
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET,POST,OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') exit;
+
+$dbHost='localhost'; $dbName='khmail'; $dbUser='khmail'; $dbPass='19950102'; $ADMIN_TOKEN='khmail_admin';
+
+function ok($data=array()){echo json_encode(array('code'=>0,'message'=>'ok','data'=>$data,'request_id'=>date('YmdHis').mt_rand(1000,9999)),JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit;}
+function fail($m,$e=''){echo json_encode(array('code'=>1,'message'=>$m,'error'=>$e,'data'=>null,'request_id'=>date('YmdHis').mt_rand(1000,9999)),JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit;}
+function input($k,$d=''){if(isset($_GET[$k]))return $_GET[$k]; if(isset($_POST[$k]))return $_POST[$k]; $r=file_get_contents('php://input'); if($r){$j=json_decode($r,true); if(is_array($j)&&isset($j[$k]))return $j[$k];} return $d;}
+function no($p){return $p.date('YmdHis').mt_rand(1000,9999);}
+function admin_check(){global $ADMIN_TOKEN; if(input('token','')!==$ADMIN_TOKEN) fail('BAD_TOKEN');}
+try{$pdo=new PDO("mysql:host={$dbHost};dbname={$dbName};charset=utf8",$dbUser,$dbPass,array(PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC));}catch(Exception $e){fail('DB_CONNECT_FAILED',$e->getMessage());}
+
+$path=trim(input('path','p1p6/health'),'/');
+
+if($path==='p1p6/health'){
+  ok(array('system'=>'GoodMall P1-P6 Native API','native_first'=>true,'h5_policy'=>'oldh5 only for temporary api test','version'=>'p1-p6-native'));
+}
+
+if($path==='p1p6/registry'){
+  $s=$pdo->query("SELECT * FROM native_p1_p6_registry ORDER BY step_no ASC");
+  ok(array('items'=>$s->fetchAll()));
+}
+
+if($path==='admin/dashboard'){
+  admin_check();
+  $data=array();
+  foreach(array(
+    'users'=>'native_users',
+    'orders'=>'native_orders',
+    'packages'=>'native_packages',
+    'wallet_logs'=>'native_wallet_logs',
+    'merchants'=>'native_merchants',
+    'affiliate_links'=>'native_affiliate_links'
+  ) as $k=>$t){
+    try{$data[$k]=intval($pdo->query("SELECT COUNT(*) FROM {$t}")->fetchColumn());}catch(Exception $e){$data[$k]=0;}
+  }
+  try{$data['today_goods_amount']=floatval($pdo->query("SELECT IFNULL(SUM(goods_amount),0) FROM native_orders WHERE DATE(created_at)=CURDATE()")->fetchColumn());}catch(Exception $e){$data['today_goods_amount']=0;}
+  try{$data['today_net_profit']=floatval($pdo->query("SELECT IFNULL(SUM(net_profit),0) FROM native_orders WHERE DATE(created_at)=CURDATE()")->fetchColumn());}catch(Exception $e){$data['today_net_profit']=0;}
+  ok($data);
+}
+
+if($path==='admin/orders'){
+  admin_check();
+  $s=$pdo->query("SELECT * FROM native_orders ORDER BY id DESC LIMIT 50");
+  ok(array('items'=>$s->fetchAll()));
+}
+
+if($path==='admin/packages'){
+  admin_check();
+  $s=$pdo->query("SELECT * FROM native_packages ORDER BY id DESC LIMIT 50");
+  ok(array('items'=>$s->fetchAll()));
+}
+
+if($path==='tms/inbound-cn'){
+  admin_check();
+  $package_id=intval(input('package_id',0));
+  if($package_id<=0) fail('MISSING_PACKAGE_ID');
+  $pdo->prepare("UPDATE native_packages SET status=2 WHERE id=?")->execute(array($package_id));
+  $s=$pdo->prepare("SELECT order_id FROM native_packages WHERE id=?");
+  $s->execute(array($package_id));
+  $order_id=intval($s->fetchColumn());
+  $pdo->prepare("INSERT INTO native_package_logs(package_id,order_id,status,title,content) VALUES(?,?,?,?,?)")->execute(array($package_id,$order_id,2,'中国仓已入库','P1-P6仓库端扫码入库'));
+  ok(array('package_id'=>$package_id,'status'=>2));
+}
+
+if($path==='tms/weight'){
+  admin_check();
+  $package_id=intval(input('package_id',0));
+  $weight=floatval(input('weight_kg',0));
+  $volume=floatval(input('volume_cbm',0));
+  if($package_id<=0) fail('MISSING_PACKAGE_ID');
+  $pdo->prepare("UPDATE native_packages SET weight_kg=?,volume_cbm=?,status=3 WHERE id=?")->execute(array($weight,$volume,$package_id));
+  $s=$pdo->prepare("SELECT order_id FROM native_packages WHERE id=?");
+  $s->execute(array($package_id));
+  $order_id=intval($s->fetchColumn());
+  $pdo->prepare("INSERT INTO native_package_logs(package_id,order_id,status,title,content) VALUES(?,?,?,?,?)")->execute(array($package_id,$order_id,3,'已称重','重量体积已录入'));
+  ok(array('package_id'=>$package_id,'weight_kg'=>$weight,'volume_cbm'=>$volume));
+}
+
+if($path==='tms/outbound-cn'){
+  admin_check();
+  $package_id=intval(input('package_id',0));
+  if($package_id<=0) fail('MISSING_PACKAGE_ID');
+  $pdo->prepare("UPDATE native_packages SET status=7,cabinet_no=? WHERE id=?")->execute(array(input('cabinet_no',''),$package_id));
+  $s=$pdo->prepare("SELECT order_id FROM native_packages WHERE id=?");
+  $s->execute(array($package_id));
+  $order_id=intval($s->fetchColumn());
+  $pdo->prepare("INSERT INTO native_package_logs(package_id,order_id,status,title,content) VALUES(?,?,?,?,?)")->execute(array($package_id,$order_id,7,'中国仓已出仓','已装柜/出仓'));
+  ok(array('package_id'=>$package_id,'status'=>7));
+}
+
+if($path==='tms/inbound-pp'){
+  admin_check();
+  $package_id=intval(input('package_id',0));
+  if($package_id<=0) fail('MISSING_PACKAGE_ID');
+  $pdo->prepare("UPDATE native_packages SET status=11 WHERE id=?")->execute(array($package_id));
+  $s=$pdo->prepare("SELECT order_id FROM native_packages WHERE id=?");
+  $s->execute(array($package_id));
+  $order_id=intval($s->fetchColumn());
+  $pdo->prepare("INSERT INTO native_package_logs(package_id,order_id,status,title,content) VALUES(?,?,?,?,?)")->execute(array($package_id,$order_id,11,'金边仓已入库','国际运费必须在此之后支付'));
+  ok(array('package_id'=>$package_id,'status'=>11,'rule'=>'pay international fee after Phnom Penh warehouse inbound'));
+}
+
+if($path==='delivery/create'){
+  admin_check();
+  $package_id=intval(input('package_id',0));
+  if($package_id<=0) fail('MISSING_PACKAGE_ID');
+  $s=$pdo->prepare("SELECT * FROM native_packages WHERE id=? LIMIT 1");
+  $s->execute(array($package_id));
+  $p=$s->fetch();
+  if(!$p) fail('PACKAGE_NOT_FOUND');
+  $task_no=no('DLY');
+  $pdo->prepare("INSERT INTO native_delivery_tasks(task_no,package_id,order_id,user_id,driver_name,driver_phone,status) VALUES(?,?,?,?,?,?,?)")->execute(array($task_no,$package_id,intval($p['order_id']),intval($p['user_id']),input('driver_name',''),input('driver_phone',''),'pending'));
+  ok(array('task_id'=>intval($pdo->lastInsertId()),'task_no'=>$task_no));
+}
+
+if($path==='delivery/sign'){
+  admin_check();
+  $task_id=intval(input('task_id',0));
+  if($task_id<=0) fail('MISSING_TASK_ID');
+  $pdo->prepare("UPDATE native_delivery_tasks SET status='signed',signed_at=NOW(),sign_photo=? WHERE id=?")->execute(array(input('sign_photo',''),$task_id));
+  ok(array('task_id'=>$task_id,'signed'=>true));
+}
+
+if($path==='profit/report-build'){
+  admin_check();
+  $date=input('date',date('Y-m-d'));
+  $s=$pdo->prepare("SELECT COUNT(*) c, IFNULL(SUM(goods_amount),0) goods_amount, IFNULL(SUM(goods_cost),0) goods_cost, IFNULL(SUM(goods_profit),0) goods_profit, IFNULL(SUM(international_fee-international_cost),0) logistics_profit, IFNULL(SUM(delivery_fee-delivery_cost),0) delivery_profit, IFNULL(SUM(net_profit+international_fee-international_cost+delivery_fee-delivery_cost-coupon_cost-refund_amount),0) net_profit FROM native_orders WHERE DATE(created_at)=?");
+  $s->execute(array($date));
+  $r=$s->fetch();
+  $pdo->prepare("INSERT INTO native_profit_reports(report_type,report_date,order_count,goods_amount,goods_cost,goods_profit,logistics_profit,delivery_profit,net_profit) VALUES('daily',?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE order_count=VALUES(order_count),goods_amount=VALUES(goods_amount),goods_cost=VALUES(goods_cost),goods_profit=VALUES(goods_profit),logistics_profit=VALUES(logistics_profit),delivery_profit=VALUES(delivery_profit),net_profit=VALUES(net_profit)")->execute(array($date,intval($r['c']),floatval($r['goods_amount']),floatval($r['goods_cost']),floatval($r['goods_profit']),floatval($r['logistics_profit']),floatval($r['delivery_profit']),floatval($r['net_profit'])));
+  ok(array('date'=>$date,'report'=>$r));
+}
+
+if($path==='merchant/settlement-create'){
+  admin_check();
+  $merchant_id=intval(input('merchant_id',0));
+  $gross=floatval(input('gross_amount',0));
+  $commission=floatval(input('commission_amount',0));
+  $settlement_no=no('SET');
+  $pdo->prepare("INSERT INTO native_merchant_settlements(settlement_no,merchant_id,order_count,gross_amount,commission_amount,settlement_amount,status) VALUES(?,?,?,?,?,?,?)")->execute(array($settlement_no,$merchant_id,intval(input('order_count',0)),$gross,$commission,$gross-$commission,'pending'));
+  ok(array('settlement_no'=>$settlement_no,'settlement_id'=>intval($pdo->lastInsertId())));
+}
+
+if($path==='affiliate/commission-create'){
+  admin_check();
+  $commission_no=no('COM');
+  $pdo->prepare("INSERT INTO native_affiliate_commissions(commission_no,affiliate_id,user_id,order_id,amount,status) VALUES(?,?,?,?,?,?)")->execute(array($commission_no,intval(input('affiliate_id',0)),intval(input('user_id',0)),intval(input('order_id',0)),floatval(input('amount',0)),'frozen'));
+  ok(array('commission_no'=>$commission_no,'commission_id'=>intval($pdo->lastInsertId())));
+}
+
+fail('ROUTE_NOT_FOUND',$path);

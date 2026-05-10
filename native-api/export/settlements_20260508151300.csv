@@ -1,0 +1,2 @@
+﻿id,settlement_no,merchant_id,gross_amount,commission_amount,payable_amount,status,created_at
+1,ST202605081512594581,1,100.00,8.00,92.00,approved,"2026-05-08 15:12:59"
